@@ -1,0 +1,362 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111421">
+<title>Shadow Ascension</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111421;color:#eee;font-family:system-ui,sans-serif}
+main{max-width:600px;margin:auto;padding:16px;padding-bottom:40px}
+h1{font-size:25px;color:#c9b5ff;margin:0}
+small{color:#aeb5ce}
+.panel{background:#202538;border:1px solid #363c54;border-radius:14px;padding:14px;margin-top:12px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.stat{background:#282e44;border-radius:10px;padding:12px;text-align:center}
+.stat b{display:block;font-size:20px}
+.gold{color:#f5ce72}
+button,select{font:inherit;background:#393f60;color:white;border:1px solid #626b91;border-radius:9px;padding:11px;min-height:44px;touch-action:manipulation}
+button:disabled{opacity:.35}
+.primary{background:#7056b5;width:100%;font-weight:bold}
+.bar{height:10px;background:#363b50;border-radius:8px;overflow:hidden;margin:6px 0 12px}
+.fill{height:100%;transition:width .2s}
+.arena{height:150px;background:linear-gradient(#171529,#39334d);border-radius:10px;display:flex;justify-content:space-around;align-items:end;padding:16px;margin:12px 0}
+.fighter{width:85px;height:110px;color:#b6a3ff}
+.enemy{color:#f17c8c;transform:scaleX(-1)}
+.upgrade{padding:12px 0;border-bottom:1px solid #363c54}
+.tabs{display:flex;gap:6px;margin-top:12px}
+.tabs button{flex:1}
+.active{background:#7056b5}
+textarea{width:100%;height:100px;background:#111421;color:white;border:1px solid #626b91;border-radius:8px;font-size:16px}
+#message{font-size:13px;color:#bfc5df;min-height:34px}
+</style>
+</head>
+<body>
+<main>
+<h1>Shadow Ascension</h1>
+<small>Combat Prototype v0.3</small>
+<div id="status"></div>
+<div class="panel" id="combat"></div>
+<div class="tabs">
+<button onclick="showTab(0)">Upgrades</button>
+<button onclick="showTab(1)">Statistics</button>
+<button onclick="showTab(2)">Save</button>
+</div>
+<div class="panel" id="content"></div>
+<p><small id="saveStatus">Automatic saving enabled</small></p>
+<small>No ads. No boss timers. No resource loss on defeat.</small>
+</main>
+<script>
+"use strict";
+
+const SAVE_KEY="shadow_ascension_save";
+const names=["Attack","Health","Defense","Attack Speed","Critical Chance","Critical Damage","Regeneration","Life Steal"];
+const gates=[1,1,1,3,5,7,9,12];
+const costs=[10,17,24,31,38,45,52,59];
+
+function fresh(){
+ return {
+ version:3,gold:1000,gems:0,xp:0,
+ stage:1,kills:0,total:0,deaths:0,
+ bosses:0,l:[0,0,0,0,0,0,0,0],
+ auto:true,seconds:0,earned:0,spent:0,
+ last:Date.now()
+ };
+}
+
+function valid(v){
+ return v&&Array.isArray(v.l)&&v.l.length===8&&
+ v.l.every(n=>Number.isInteger(n)&&n>=0)&&
+ ["gold","gems","xp","stage","kills","total","deaths","bosses","seconds","earned","spent"].every(k=>Number.isFinite(v[k])&&v[k]>=0)&&
+ Number.isInteger(v.stage)&&v.stage>=1;
+}
+
+let s=fresh();
+try{
+ const saved=JSON.parse(localStorage.getItem(SAVE_KEY));
+ if(valid(saved))s={...fresh(),...saved};
+}catch(e){}
+
+let running=false,boss=false,tab=0,bulk=1,cd=0;
+let message="Upgrade your character and start combat.";
+
+const $=id=>document.getElementById(id);
+const fmt=n=>Math.floor(n).toLocaleString();
+const rank=()=>1+Math.floor(Math.sqrt(s.xp/20));
+
+function stats(){
+ const l=s.l;
+ return {
+ atk:20+3*l[0],
+ hp:200+25*l[1],
+ def:l[2]*2,
+ speed:Math.min(3,1+l[3]*.025),
+ crit:Math.min(.65,.05+l[4]*.004),
+ critD:1.5+l[5]*.025,
+ regen:l[6]*.4,
+ steal:Math.min(.3,l[7]*.003)
+ };
+}
+
+function enemyMax(){
+ return (boss?180:45)*Math.pow(1.22,s.stage-1);
+}
+
+function reward(){
+ return 12*Math.pow(1.17,s.stage-1)*(1+rank()*.02);
+}
+
+let hp=stats().hp;
+let eh=enemyMax();
+
+function save(){
+ s.last=Date.now();
+ try{
+ localStorage.setItem(SAVE_KEY,JSON.stringify(s));
+ $("saveStatus").textContent="Progress saved automatically";
+ }catch(e){
+ $("saveStatus").textContent="Save unavailable. Export a backup.";
+ }
+}
+
+function price(i,n){
+ return costs[i]*Math.pow(1.055,n);
+}
+
+function quote(i){
+ let n=0,c=0;
+ const limit=bulk===-1?10000:bulk;
+ while(n<limit){
+ const p=price(i,s.l[i]+n);
+ if(c+p>s.gold)break;
+ c+=p;n++;
+ }
+ return {n,c};
+}
+
+function buy(i){
+ if(rank()<gates[i])return;
+ const q=quote(i);
+ if(!q.n)return;
+ const old=stats().hp;
+ s.gold-=q.c;
+ s.spent+=q.c;
+ s.l[i]+=q.n;
+ hp+=stats().hp-old;
+ message="Purchased "+q.n+" "+names[i]+" levels.";
+ save();draw();
+}
+
+function challenge(){
+ if(s.kills<5||boss||!running)return;
+ boss=true;
+ hp=stats().hp;
+ eh=enemyMax();
+ cd=0;
+ message="Boss challenge: both fighters at full health.";
+ draw();
+}
+
+function strike(d){
+ eh-=d;
+ if(eh>0)return false;
+ const g=reward()*(boss?8:1);
+ s.gold+=g;
+ s.earned+=g;
+ s.xp+=boss?20:3;
+ s.total++;
+ if(boss){
+ s.bosses++;
+ s.stage++;
+ s.kills=0;
+ s.gems+=15;
+ boss=false;
+ hp=stats().hp;
+ message="Boss defeated! Stage "+s.stage+" unlocked.";
+ }else{
+ s.kills++;
+ if(s.kills%10===0)s.gems+=2;
+ }
+ eh=enemyMax();
+ save();
+ return true;
+}
+
+function skill(type){
+ if(!running||cd>0)return false;
+ const a=stats();
+ cd=5;
+ if(type==="heal"){
+ hp=Math.min(a.hp,hp+a.hp*.2);
+ return false;
+ }
+ return strike(a.atk*2);
+}
+
+function step(){
+ if(!running||document.hidden)return;
+ const a=stats();
+ s.seconds+=.5;
+ cd=Math.max(0,cd-.5);
+ if(s.auto&&cd===0){
+ if(skill(hp<a.hp*.5?"heal":"slash")){
+ draw();return;
+ }
+ }
+ const d=a.atk*a.speed*.5*
+ (Math.random()<a.crit?a.critD:1);
+ const killed=strike(d);
+ hp=Math.min(a.hp,hp+a.regen*.5+d*a.steal);
+ if(!killed){
+ hp-=Math.max(1,(boss?24:8)*
+ Math.pow(1.2,s.stage-1)-a.def)*.5;
+ }
+ if(hp<=0){
+ s.deaths++;
+ message=boss?"Boss failed. Returned to farming.":"Defeated. Recovered without resource loss.";
+ boss=false;
+ hp=a.hp;
+ eh=enemyMax();
+ cd=0;
+ save();
+ }
+ draw();
+}
+
+function toggleCombat(){
+ running=!running;
+ save();draw();
+}
+
+function toggleAuto(){
+ s.auto=!s.auto;
+ save();draw();
+}
+
+function showTab(n){
+ tab=n;
+ if(n===2){running=false;save()}
+ draw();
+}
+
+function setBulk(n){
+ bulk=Number(n);draw();
+}
+
+function bar(v,m,color){
+ return '<div class="bar"><div class="fill" style="background:'+color+';width:'+Math.max(0,Math.min(100,v/m*100))+'%"></div></div>';
+}
+
+const fighter='<svg viewBox="0 0 80 100" width="100%" height="100%"><g stroke="currentColor" stroke-width="6" stroke-linecap="round" fill="none"><circle cx="34" cy="16" r="10" fill="currentColor" stroke="none"/><path d="M34 30V57L18 91M34 57L50 91M34 35L15 52M34 35L56 46"/><path d="M50 57L73 20M46 48L60 57" stroke="#dddff4" stroke-width="4"/></g></svg>';
+
+function draw(){
+ const a=stats();
+ $("status").innerHTML=
+ `<div class="stats">
+ <div class="stat"><small>Gold</small><b class="gold">${fmt(s.gold)}</b></div>
+ <div class="stat"><small>Gems</small><b>${fmt(s.gems)}</b></div>
+ <div class="stat"><small>Power</small><b>${fmt(a.atk+a.hp/5+a.def*3)}</b></div>
+ </div><p><small>Account Level ${rank()}</small></p>`;
+
+ $("combat").innerHTML=
+ `<div class="row"><b>Stage ${s.stage}</b><small>${boss?"BOSS": "Wave "+Math.min(5,s.kills)+"/5"}</small></div>
+ <div class="arena"><div class="fighter">${fighter}</div><div class="fighter enemy">${fighter}</div></div>
+ <div class="row"><small>Warrior · F Tier</small><small>${fmt(hp)} / ${fmt(a.hp)} HP</small></div>
+ ${bar(hp,a.hp,"#68bd91")}
+ <div class="row"><small>${boss?"Stage Guardian":"Shadow Enemy"}</small><small>${fmt(eh)} / ${fmt(enemyMax())} HP</small></div>
+ ${bar(eh,enemyMax(),"#d96b80")}
+ <button class="primary" onclick="toggleCombat()">${running?"Pause Combat":"Start Combat"}</button>
+ <div class="row" style="margin-top:10px">
+ <button onclick="challenge()" ${s.kills<5||boss||!running?"disabled":""}>Challenge Boss</button>
+ <button onclick="toggleAuto()">Auto: ${s.auto?"ON":"OFF"}</button>
+ </div>
+ <div class="row" style="margin-top:10px">
+ <button onclick="skill('slash');draw()" ${cd>0||!running?"disabled":""}>Shadow Slash</button>
+ <button onclick="skill('heal');draw()" ${cd>0||!running?"disabled":""}>Recovery</button>
+ <small>${cd.toFixed(1)}s</small>
+ </div><p id="message">${message}</p>`;
+
+ if(tab===0){
+ const values=[fmt(a.atk),fmt(a.hp),fmt(a.def),a.speed.toFixed(2)+"/s",(a.crit*100).toFixed(1)+"%",(a.critD*100).toFixed(1)+"%",a.regen.toFixed(1)+"/s",(a.steal*100).toFixed(1)+"%"];
+ $("content").innerHTML=
+ `<div class="row"><b>Stat Training</b>
+ <select onchange="setBulk(this.value)">
+ ${[1,10,100,1000,-1].map(n=>`<option value="${n}" ${bulk===n?"selected":""}>${n===-1?"Max":"×"+n}</option>`).join("")}
+ </select></div>`+
+ names.map((n,i)=>{
+ const q=quote(i);
+ return `<div class="upgrade row">
+ <div><b>${n}</b><br><small>Lv ${s.l[i]} · ${values[i]}</small></div>
+ ${rank()<gates[i]?`<small>Unlock Lv ${gates[i]}</small>`:`<button onclick="buy(${i})" ${q.n?"":"disabled"}>+${q.n||1} · ${fmt(q.n?q.c:price(i,s.l[i]))} G</button>`}
+ </div>`;
+ }).join("");
+ }else if(tab===1){
+ $("content").innerHTML=
+ `<b>Playtest Statistics</b>
+ <p>Combat time: ${fmt(s.seconds)} seconds</p>
+ <p>Enemies defeated: ${s.total}</p>
+ <p>Bosses defeated: ${s.bosses}</p>
+ <p>Deaths: ${s.deaths}</p>
+ <p>Gold earned: ${fmt(s.earned)}</p>
+ <p>Gold spent: ${fmt(s.spent)}</p>
+ <p>Gold/min: ${fmt(s.earned/Math.max(1,s.seconds)*60)}</p>
+ <p>Account XP: ${s.xp}</p>`;
+ }else if(!$("savebox")){
+ $("content").innerHTML=
+ `<b>Save Management</b>
+ <p><small>Progress saves on this device. Export a backup before clearing browser data.</small></p>
+ <textarea id="savebox" placeholder="Save data"></textarea>
+ <div class="row">
+ <button onclick="exportSave()">Export</button>
+ <button onclick="importSave()">Import</button>
+ <button onclick="resetGame()">Reset</button>
+ </div>`;
+ }
+ if(tab!==2&&$("savebox"))$("savebox").remove();
+}
+
+function exportSave(){
+ save();
+ $("savebox").value=JSON.stringify(s);
+ $("savebox").select();
+}
+
+function importSave(){
+ try{
+ const v=JSON.parse($("savebox").value);
+ if(!valid(v))throw Error();
+ s={...fresh(),...v,version:3};
+ running=false;boss=false;cd=0;
+ hp=stats().hp;eh=enemyMax();
+ message="Save restored.";
+ save();draw();
+ alert("Save restored successfully.");
+ }catch(e){alert("Invalid save data.")}
+}
+
+function resetGame(){
+ if(!confirm("Permanently reset all progress?"))return;
+ s=fresh();
+ running=false;boss=false;cd=0;
+ hp=stats().hp;eh=enemyMax();
+ message="New game started.";
+ save();draw();
+ if($("savebox"))$("savebox").value="";
+}
+
+window.addEventListener("pagehide",save);
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden){running=false;save()}
+ else draw();
+});
+setInterval(step,500);
+setInterval(save,2000);
+draw();
+save();
+</script>
+</body>
+</html>
