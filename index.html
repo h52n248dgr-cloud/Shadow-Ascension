@@ -353,7 +353,168 @@ document.addEventListener("visibilitychange",()=>{
  if(document.hidden){running=false;save()}
  else draw();
 });
-setInterval(step,500);
+/* Shadow Ascension v0.4 Developer Tools */
+let devSpeed=1;
+let devTimer;
+let devLog=[];
+let devBattle=null;
+let devLastBattle=null;
+
+function devRecord(text){
+ devLog.push("["+s.seconds.toFixed(1)+"s] "+text);
+ if(devLog.length>300)devLog.shift();
+ devRefresh();
+}
+
+const devOriginalStrike=strike;
+strike=function(d){
+ const damage=Math.min(Math.max(0,eh),d);
+ if(devBattle)devBattle.damageDealt+=damage;
+ devRecord("Damage dealt: "+damage.toFixed(2));
+ return devOriginalStrike(d);
+};
+
+const devOriginalSkill=skill;
+skill=function(type){
+ if(!running||cd>0)return false;
+ const before=hp;
+ const result=devOriginalSkill(type);
+ if(type==="heal"){
+ const healed=hp-before;
+ if(devBattle)devBattle.healing+=healed;
+ devRecord("Recovery: +"+healed.toFixed(2)+" HP");
+ }else{
+ devRecord("Shadow Slash activated");
+ }
+ return result;
+};
+
+const devOriginalChallenge=challenge;
+challenge=function(){
+ if(s.kills<5||boss||!running)return;
+ devOriginalChallenge();
+ devBattle={
+ stage:s.stage,
+ start:s.seconds,
+ damageDealt:0,
+ damageReceived:0,
+ healing:0
+ };
+ devRecord("Stage "+s.stage+" boss started");
+};
+
+const devOriginalStep=step;
+step=function(){
+ if(!running||document.hidden)return;
+ const beforeHP=hp;
+ const beforeStage=s.stage;
+ const beforeDeaths=s.deaths;
+ const beforeBoss=boss;
+ const beforeHealing=devBattle?devBattle.healing:0;
+ devOriginalStep();
+
+ if(devBattle&&beforeBoss){
+ if(boss){
+ const healing=devBattle.healing-beforeHealing;
+ const received=Math.max(0,beforeHP+healing-hp);
+ devBattle.damageReceived+=received;
+ }
+ if(!boss){
+ devLastBattle={
+ ...devBattle,
+ result:s.stage>beforeStage?"Victory":"Defeat",
+ duration:s.seconds-devBattle.start
+ };
+ devBattle=null;
+ devRecord("Boss battle ended: "+devLastBattle.result);
+ }
+ }
+ if(s.deaths>beforeDeaths)devRecord("Player defeated");
+ devRecord("Player HP: "+hp.toFixed(1)+" | Enemy HP: "+eh.toFixed(1));
+};
+
+function devSetSpeed(value){
+ devSpeed=Number(value);
+ clearInterval(devTimer);
+ devTimer=setInterval(step,500/devSpeed);
+ devRefresh();
+}
+
+function devSingleStep(){
+ if(running||document.hidden)return;
+ running=true;
+ try{step()}
+ finally{running=false;draw();save();devRefresh()}
+}
+
+function devReport(){
+ return JSON.stringify({
+ version:"0.4",
+ stage:s.stage,
+ accountLevel:rank(),
+ gold:s.gold,
+ gems:s.gems,
+ upgrades:s.l,
+ stats:stats(),
+ playerHP:hp,
+ enemyHP:eh,
+ enemyMaxHP:enemyMax(),
+ cooldown:cd,
+ speed:devSpeed,
+ currentBattle:devBattle,
+ lastBattle:devLastBattle,
+ combatLog:devLog
+ },null,2);
+}
+
+function devExport(){
+ const box=$("devReport");
+ box.value=devReport();
+ box.focus();
+ box.select();
+}
+
+function devRefresh(){
+ const status=$("devStatus");
+ if(!status)return;
+ status.textContent="Speed: "+devSpeed+"x | Combat time: "+s.seconds.toFixed(1)+"s";
+ $("devLog").textContent=devLog.slice(-15).join("\n");
+ $("devSummary").textContent=devLastBattle?
+ JSON.stringify(devLastBattle,null,2):
+ "No completed boss battle recorded.";
+ $("devStep").disabled=running;
+}
+
+const devOriginalDraw=draw;
+draw=function(){
+ devOriginalDraw();
+ devRefresh();
+};
+
+const devPanel=document.createElement("details");
+devPanel.className="panel";
+devPanel.innerHTML=`
+ <summary>Developer Tools v0.4</summary>
+ <p><small id="devStatus"></small></p>
+ <div class="row" style="flex-wrap:wrap">
+ <button onclick="devSetSpeed(0.25)">0.25x</button>
+ <button onclick="devSetSpeed(0.5)">0.5x</button>
+ <button onclick="devSetSpeed(1)">1x</button>
+ <button onclick="devSetSpeed(2)">2x</button>
+ </div>
+ <p><button id="devStep" onclick="devSingleStep()">Single Step</button></p>
+ <small>Pause combat before using Single Step.</small>
+ <h4>Combat Log</h4>
+ <pre id="devLog" style="white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto"></pre>
+ <h4>Last Boss Battle</h4>
+ <pre id="devSummary" style="white-space:pre-wrap;font-size:12px"></pre>
+ <button onclick="devExport()">Export Combat Report</button>
+ <p><textarea id="devReport" placeholder="Combat report"></textarea></p>
+ </details>`;
+$("combat").after(devPanel);
+document.querySelector("main > small").textContent="Combat Prototype v0.4";
+devSetSpeed(1);
+/* Disable original combat timer */ //setInterval(step,500);
 setInterval(save,2000);
 draw();
 save();
